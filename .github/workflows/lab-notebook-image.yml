@@ -1,0 +1,64 @@
+name: lab-notebook image
+
+on:
+  push:
+    branches: [main]
+    paths: ["images/lab-notebook/**", ".github/workflows/lab-notebook-image.yml"]
+    tags: ["lab-notebook-v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+  security-events: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Pick tags
+        id: tags
+        run: |
+          IMAGE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/lab-notebook
+          if [[ "$GITHUB_REF" == refs/tags/lab-notebook-v* ]]; then
+            echo "list=$IMAGE:${GITHUB_REF#refs/tags/lab-notebook-},$IMAGE:latest,$IMAGE:sha-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+          else
+            echo "list=$IMAGE:main,$IMAGE:sha-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+          fi
+          echo "scan=$IMAGE:sha-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: images/lab-notebook
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.tags.outputs.list }}
+          cache-from: type=gha,scope=lab-notebook
+          cache-to: type=gha,mode=max,scope=lab-notebook
+
+      - name: Scan with grype
+        id: scan
+        uses: anchore/scan-action@v6
+        with:
+          image: ${{ steps.tags.outputs.scan }}
+          fail-build: false
+          severity-cutoff: critical
+          output-format: sarif
+
+      - name: Upload scan results
+        if: always() && steps.scan.outputs.sarif != ''
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: ${{ steps.scan.outputs.sarif }}
+          category: lab-notebook
